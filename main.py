@@ -1,145 +1,143 @@
 import sys
-import urllib.request
-import urllib.error
-import json
-from PyQt5.QtWidgets import (QApplication, QWidget, QLabel,
-                             QLineEdit, QPushButton, QVBoxLayout)
-from PyQt5.QtCore import Qt
+import requests
+from collections import defaultdict
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QLineEdit, QPushButton, QLabel, QTableWidget, QTableWidgetItem,
+    QTabWidget, QMessageBox
+)
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QFont
+
+API_KEY = "83d1652358b8a927f3db9e54bcb4bd2a"
 
 
-class WeatherApp(QWidget):
+# Stažení dat v samostatném vlákně, aby GUI nezamrzlo
+class FetchThread(QThread):
+    done = Signal(dict)
+    error = Signal(str)
+
+    def __init__(self, city):
+        super().__init__()
+        self.city = city
+
+    def run(self):
+        try:
+            r = requests.get(
+                "https://api.openweathermap.org/data/2.5/forecast",
+                params={"q": self.city, "appid": API_KEY, "units": "metric", "lang": "cz"},
+                timeout=10
+            )
+            r.raise_for_status()
+            self.done.emit(r.json())
+        except Exception as e:
+            self.error.emit(str(e))
+
+
+class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.city_label = QLabel("Enter city name: ", self)
-        self.city_input = QLineEdit(self)
-        self.get_weather_button = QPushButton("Get Weather", self)
-        self.temperature_label = QLabel(self)
-        self.emoji_label = QLabel(self)
-        self.description_label = QLabel(self)
-        self.initUI()
+        self.setWindowTitle("Počasí")
+        self.setMinimumSize(750, 500)
 
-    def initUI(self):
-        self.setWindowTitle("Weather App")
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(15, 15, 15, 15)
+        layout.setSpacing(10)
 
-        vbox = QVBoxLayout()
+        # --- Řádek s vyhledáváním ---
+        search_row = QHBoxLayout()
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("Zadej město...")
+        self.input.setText("Praha")
+        self.input.setFixedHeight(35)
+        self.input.returnPressed.connect(self.hledat)
 
-        vbox.addWidget(self.city_label)
-        vbox.addWidget(self.city_input)
-        vbox.addWidget(self.get_weather_button)
-        vbox.addWidget(self.temperature_label)
-        vbox.addWidget(self.emoji_label)
-        vbox.addWidget(self.description_label)
+        self.btn = QPushButton("Hledat")
+        self.btn.setFixedHeight(35)
+        self.btn.clicked.connect(self.hledat)
 
-        self.setLayout(vbox)
+        search_row.addWidget(self.input)
+        search_row.addWidget(self.btn)
+        layout.addLayout(search_row)
 
-        self.city_label.setAlignment(Qt.AlignCenter)
-        self.city_input.setAlignment(Qt.AlignCenter)
-        self.temperature_label.setAlignment(Qt.AlignCenter)
-        self.emoji_label.setAlignment(Qt.AlignCenter)
-        self.description_label.setAlignment(Qt.AlignCenter)
+        # --- Název města ---
+        self.city_label = QLabel("")
+        self.city_label.setFont(QFont("Arial", 14, QFont.Bold))
+        layout.addWidget(self.city_label)
 
-        self.city_label.setObjectName("city_label")
-        self.city_input.setObjectName("city_input")
-        self.get_weather_button.setObjectName("get_weather_button")
-        self.temperature_label.setObjectName("temperature_label")
-        self.emoji_label.setObjectName("emoji_label")
-        self.description_label.setObjectName("description_label")
+        # --- Záložky pro dny ---
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
 
-        self.setStyleSheet("""
-            QLabel, QPushButton{
-                font-family: calibri;
-            }
-            QLabel#city_label{
-                font-size: 40px;
-                font-style: italic;
-            }
-            QLineEdit#city_input{
-                font-size: 20px;
-            }
-            QPushButton#get_weather_button{
-                font-size: 30px;
-                font-weight: bold;
-            }
-            QLabel#temperature_label{
-                font-size: 75px;
-            }
-            QLabel#emoji_label{
-                font-size: 100px;
-                font-family: Segoe UI emoji;
-            }
-            QLabel#description_label{
-                font-size: 50px;
-            }
-        """)
+        # Načti hned při startu
+        self.hledat()
 
-        self.get_weather_button.clicked.connect(self.get_weather)
+    def hledat(self):
+        city = self.input.text().strip()
+        if not city:
+            return
+        self.btn.setEnabled(False)
+        self.btn.setText("Načítám...")
 
-    def get_weather(self):
+        self.thread = FetchThread(city)
+        self.thread.done.connect(self.zobraz)
+        self.thread.error.connect(self.ukaz_chybu)
+        self.thread.start()
 
-        api_key = "f224b4cdca99044ccef11745f306461b"
-        city = self.city_input.text()
-        url = f"https://api.openweathermap.org/data/2.5/weather?q={city}&appid={api_key}"
+    def zobraz(self, data):
+        self.btn.setEnabled(True)
+        self.btn.setText("Hledat")
 
-        try:
-            with urllib.request.urlopen(url) as response:
-                data = json.loads(response.read().decode())
+        self.city_label.setText(f"{data['city']['name']}, {data['city']['country']}")
 
-                if data["cod"] == 200:
-                    self.display_weather(data)
+        # Rozdělení po dnech
+        grouped = defaultdict(list)
+        for item in data["list"]:
+            day = item["dt_txt"].split(" ")[0]
+            grouped[day].append(item)
 
-        except urllib.error.HTTPError as http_error:
-            print(http_error.code)
-        except urllib.error.URLError as url_error:
-            self.display_error("Connection Error:\nCheck your internet connection")
-        except Exception as e:
-            self.display_error(f"Error:\n{e}")
+        self.tabs.clear()
 
-    def display_error(self, message):
-        self.temperature_label.setStyleSheet("font-size: 30px;")
-        self.temperature_label.setText(message)
-        self.emoji_label.clear()
-        self.description_label.clear()
+        for datum, zaznamy in list(grouped.items())[:7]:
+            tabulka = QTableWidget()
+            tabulka.setColumnCount(7)
+            tabulka.setHorizontalHeaderLabels(
+                ["Čas", "Teplota", "Pocitová", "Vlhkost", "Vítr (m/s)", "Popis", "Srážky"]
+            )
+            tabulka.setRowCount(len(zaznamy))
+            tabulka.verticalHeader().setVisible(False)
+            tabulka.setEditTriggers(QTableWidget.NoEditTriggers)
+            tabulka.setAlternatingRowColors(True)
+            tabulka.horizontalHeader().setStretchLastSection(True)
 
-    def display_weather(self, data):
-        self.temperature_label.setStyleSheet("font-size: 75px;")
-        temperature_k = data["main"]["temp"]
-        temperature_c = temperature_k - 273.15
-        weather_id = data["weather"][0]["id"]
-        weather_description = data["weather"][0]["description"]
+            for i, z in enumerate(zaznamy):
+                cas = z["dt_txt"].split(" ")[1][:5]
+                temp = f"{z['main']['temp']:.1f} °C"
+                feels = f"{z['main']['feels_like']:.1f} °C"
+                humidity = f"{z['main']['humidity']} %"
+                wind = f"{z['wind']['speed']:.1f}"
+                desc = z["weather"][0]["description"]
+                rain = z.get("rain", {}).get("3h", 0)
+                rain_str = f"{rain:.1f} mm" if rain else "—"
 
-        self.temperature_label.setText(f"{temperature_c:.0f}°C")
-        self.emoji_label.setText(self.get_weather_emoji(weather_id))
-        self.description_label.setText(weather_description)
+                for j, hodnota in enumerate([cas, temp, feels, humidity, wind, desc, rain_str]):
+                    item = QTableWidgetItem(hodnota)
+                    item.setTextAlignment(Qt.AlignCenter)
+                    tabulka.setItem(i, j, item)
 
-    @staticmethod
-    def get_weather_emoji(weather_id):
+            tabulka.resizeColumnsToContents()
+            self.tabs.addTab(tabulka, datum)
 
-        if 200 <= weather_id <= 232:
-            return "⛈"
-        elif 300 <= weather_id <= 321:
-            return "🌦"
-        elif 500 <= weather_id <= 531:
-            return "🌧"
-        elif 600 <= weather_id <= 622:
-            return "❄"
-        elif 701 <= weather_id <= 741:
-            return "🌫"
-        elif weather_id == 762:
-            return "🌋"
-        elif weather_id == 771:
-            return "💨"
-        elif weather_id == 781:
-            return "🌪"
-        elif weather_id == 800:
-            return "☀"
-        elif 801 <= weather_id <= 804:
-            return "☁"
-        else:
-            return ""
+    def ukaz_chybu(self, msg):
+        self.btn.setEnabled(True)
+        self.btn.setText("Hledat")
+        QMessageBox.warning(self, "Chyba", msg)
 
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    weather_app = WeatherApp()
-    weather_app.show()
-    sys.exit(app.exec_())
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())
