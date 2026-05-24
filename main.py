@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QFont
 
-API_KEY = "83d1652358b8a927f3db9e54bcb4bd2a"
+API_KEY = ""
 
 
 # Stažení dat v samostatném vlákně, aby GUI nezamrzlo
